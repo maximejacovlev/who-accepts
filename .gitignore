@@ -1,0 +1,9 @@
+data/raw/
+data/clean/mapping*
+docs/defense_kit_FR.md
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+*.env
+src/_private_defense_kit_fr.py
