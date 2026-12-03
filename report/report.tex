@@ -1,0 +1,260 @@
+\documentclass[10.5pt,a4paper]{article}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype,graphicx,booktabs,caption,subcaption,xcolor,enumitem,amsmath}
+\usepackage[section]{placeins}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\graphicspath{{../figures/}}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=1pt,topsep=3pt}
+\definecolor{ink}{HTML}{1F2933}
+\title{\textbf{Who Accepts?}\\[2pt]\large Modeling and Simulating a B2B LinkedIn Outreach Funnel}
+\author{Maxime Jacovlev\\\small Founder, Orbit (B2B growth agency, Paris)}
+\date{\small December 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Orbit runs LinkedIn outreach for B2B scale-ups. I study the 2,559 connection requests it sent for two client
+campaigns between 2026-08-10 and 2026-12-03 (108 target companies): 748 were accepted, 499 were followed by a message,
+and only 16 led to a reply. Replies are far too rare to model, so I model the step that feeds the whole funnel:
+\emph{acceptance}. After a leakage audit and pseudonymization, 30.0\% [28.0--32.0\%] of the requests followed for at least
+21 days were accepted within 21 days; a mixture-cure survival model estimates that 69\% of prospects will never
+accept, while those who do accept within a median of 2.0 days. Seniority, function and the client campaign are
+strongly associated with acceptance (e.g.\ adjusted odds ratio 0.46 [0.32--0.67] for C-suite versus managers), but forward-in-time
+validation shows that these associations \emph{do not yet translate into a useful targeting model}: the best model reaches a
+held-out AUC of 0.62 [0.57--0.67], statistically indistinguishable from a client-only baseline (0.61), and only 0.53
+when ranking prospects within a campaign. I therefore built a calibrated Monte Carlo \emph{digital twin} of the funnel. Back-tested
+on six weeks it never saw, it forecast 332 acceptances against 329 observed (90\% interval 292--372).
+The twin shows that sending volume, not targeting, is the main lever, and I size the randomized experiment needed to settle the
+targeting question causally.
+\end{abstract}
+
+\section{Problem and context}
+Orbit designs and runs outbound campaigns for its clients: it builds a list of target accounts and contacts, sends LinkedIn
+connection requests, drafts messages with a language model, and has the client approve every message. The business question is
+simple: \emph{out of every hundred people we contact, how many end up in a conversation, and which levers change that number?}
+Three properties of the data shape the analysis:
+\begin{enumerate}
+\item \textbf{Rare final outcomes.} Only 16 replies were observed, so any model of replies would be fitted to noise.
+I model acceptance (748 events) and treat replies descriptively, with exact intervals.
+\item \textbf{Right-censoring.} Requests sent in late November had little time to be accepted. Naively, the last week shows an
+acceptance rate near 5\%, which is an artefact (Fig.~\ref{fig:lag}). I handle it in two ways: a fixed acceptance window for
+classification, and survival analysis that uses every request.
+\item \textbf{Clustering.} Prospects come in groups from the same companies and campaigns, so observations are not independent.
+Standard errors are clustered by company, and the twin simulates company-level variability explicitly.
+\end{enumerate}
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.78\linewidth]{eda_funnel.pdf}
+\caption{The funnel over the study period. Most of the drop happens at the first step: about 7 in 10 people never accept.}
+\label{fig:funnel}\end{figure}
+
+\section{Data, privacy and leakage audit}
+\textbf{Source.} The data come from Orbit's production database (Supabase). A single read-only SQL query built one row per
+connection request, with pseudonymized identifiers (MD5 hashes of internal keys), the request timestamp, outcome dates, the
+contact's job title and country, and the size of the contact's company in the CRM. Names, e-mails, profile URLs, cities and
+message texts were never exported.
+
+\textbf{Features from job titles.} Job titles are free text and can contain company names, so they never leave the local
+machine. A deterministic rule-based classifier (documented and unit-tested) maps each title to a \emph{seniority}
+(6 levels), a \emph{function} (10 levels), its language and a few flags (international scope, deputy/junior, multiple roles).
+Only 2.7\% of titles could not be assigned a seniority. The raw title is then dropped.
+
+\textbf{Publishable dataset.} The released file keeps only derived categories and dates at week level. It satisfies
+$k$-anonymity with $k=5$ on the categorical quasi-identifiers (client, country group, seniority, function, account size, title
+language): rare combinations were generalized step by step, and 11 rows were suppressed. An automated test scans the
+file for e-mail addresses, URLs, phone numbers and any raw job title.
+
+\textbf{Leakage audit.} Two CRM fields looked predictive but are \emph{consequences} of the outcome. The contact
+\texttt{score} is positive for 99.6\% of accepted contacts and accepted in 100\% of cases when positive: it is updated
+\emph{after} acceptance. Likewise, the status \texttt{lost} is assigned during the follow-up. Both were excluded. Four columns
+were constant (industry, tags, import flag, number of requests per contact) and were dropped. Acceptance dates have day
+precision (53\% of acceptances are dated on the day of the request); 7 dates one day before the request
+(time-zone rounding) were set to a delay of zero.
+
+\textbf{Outcome definition.} For classification, the target is \emph{accepted within 21 days}, evaluated only on the
+1,949 requests followed for at least 21 days. The window covers 95\% of all observed acceptances; a 14-day
+window is used as a sensitivity check.
+
+\section{What is associated with acceptance?}
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.9\linewidth]{eda_acceptance_by_segment.pdf}
+\caption{Acceptance within 21 days by segment, with 95\% Wilson intervals. Groups with fewer than 5 requests are not shown.
+The $p$-values come from $\chi^2$ tests of independence and are not corrected for multiplicity.}
+\label{fig:segments}\end{figure}
+
+Figure~\ref{fig:segments} shows the raw rates. Three variables stand out: the \textbf{client campaign}
+(27\% for client A versus 50\% for client C), \textbf{seniority} (managers and team leads accept most, 38\%,
+C-suite and founders least, 21\%), and \textbf{function} (sales and partnerships 45\%, risk, compliance and legal 22\%).
+Day, time of sending and country show weaker differences, consistent with noise. Because these variables are correlated
+(client C's lists contain different roles), I fit a logistic regression with all of them at once and company-clustered
+standard errors (Fig.~\ref{fig:or}). Adjusting for everything else, C-suite contacts have 0.46 [0.32--0.67] times the odds of
+accepting of a manager, directors 0.70 [0.54--0.92], and client C's campaign 2.65 [1.79--3.92] times client A's. After a Holm correction for the
+42 coefficients tested, 2 remain significant: client: client C, seniority: C-suite \& founders. The model explains little variance overall
+(McFadden pseudo-$R^2$ = 0.060), which already hints at the limits of prediction.
+
+A random-intercept logistic model estimates how much of the propensity to accept sits at the \emph{company} level: an
+intra-class correlation of 4.7\% on the latent scale with only the client as fixed effect, and 2.9\% once seniority and
+function are included. In other words, companies differ, but most of the variation is individual and unobserved.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.6\linewidth]{model_odds_ratios.pdf}
+\caption{Adjusted odds ratios (logistic GLM, company-clustered 95\% intervals, $n$ = 1,949). Continuous features are
+standardized (odds ratio per standard deviation).}
+\label{fig:or}\end{figure}
+
+\section{How fast do people accept?}
+Survival analysis uses all 2,559 requests: each is followed from sending until acceptance or until the export date
+(right-censored). Acceptance is fast or never (Fig.~\ref{fig:km}): 19\% of requests are accepted within a day, 25\% within
+a week, 29\% within three weeks, and the curve then flattens. A mixture-cure model with a Weibull delay captures this shape:
+it estimates that 69\% [67--70\%] of prospects will never accept, and that those who will accept do so with a median
+delay of 2.0 days (Weibull shape $\rho$ = 0.64 $<1$: the hazard decreases with time).
+
+A Cox model stratified by client (so that each campaign has its own baseline) confirms the seniority gradient: the
+acceptance hazard of C-suite and VP contacts is 0.59 [0.47--0.74] times that of managers. The Schoenfeld-residual test, however,
+rejects proportional hazards for that term ($p$ = 0.004): executives are not only less likely to accept, they also accept
+later, so a single hazard ratio summarizes a time-varying effect. The model's concordance is 0.60.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.8\linewidth]{survival_km.pdf}
+\caption{Cumulative acceptance ($1-$Kaplan--Meier) with 95\% bands. Top left: the mixture-cure fit and its plateau.}
+\label{fig:km}\end{figure}
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.92\linewidth]{eda_lag_and_trend.pdf}
+\caption{Left: delay distribution among accepted requests. Right: weekly volume and acceptance. The apparent collapse in the
+last weeks is censoring, not a real change: it disappears with the 21-day window.}
+\label{fig:lag}\end{figure}
+
+\section{Can we predict who will accept?}
+\textbf{Protocol.} The 1,949 eligible requests are ordered by sending time. The first 70\% (2026-08-10 to 2026-10-21,
+$n$ = 1,364) form the training set and the most recent 30\% (2026-10-21 to 2026-11-11, $n$ = 585) the test set, so the
+evaluation mimics deployment: the model never sees the future. Hyper-parameters are chosen by forward-chaining
+cross-validation \emph{inside} the training period. Besides the title features, the models see the client, the country,
+the day and hour of sending, the size of the account in the CRM, the time the contact spent in the CRM before the request,
+and a \emph{company track record}: the acceptance rate of colleagues invited at least 21 days earlier, shrunk towards
+30\% (empirical Bayes), which uses only information available at sending time.
+
+\begin{table}[!htbp]\centering\small
+\begin{tabular}{lcccc}\toprule
+Model (held-out period, $n$ = 585) & ROC AUC [95\% CI] & PR AUC & Brier skill & AUC within campaign [95\% CI]\\\midrule
+Base rate & 0.500 & 0.31 & 0 & 0.500\\
+Client only (logistic) & 0.61 [0.57--0.65] & 0.38 & 0.046 & 0.500\\
+Logistic regression (L2) & 0.61 [0.56--0.66] & 0.43 & 0.039 & 0.51 [0.46--0.56]\\
+Gradient boosting & 0.62 [0.57--0.67] & 0.42 & 0.044 & 0.53 [0.48--0.58]\\\bottomrule
+\end{tabular}
+\caption{Forward-in-time performance. Intervals: 2,000 bootstrap resamples of the test set. ``Within campaign'' is the
+size-weighted mean of the per-client AUCs: it measures whether the model can rank prospects \emph{inside} a campaign, the
+decision that actually matters.}
+\label{tab:perf}\end{table}
+
+\textbf{Results} (Table~\ref{tab:perf}, Fig.~\ref{fig:cal}). Both models beat the base rate, but almost all of their
+signal is the client: the paired bootstrap difference between gradient boosting and the client-only baseline is
++1.5 AUC points (95\% CI [-1.9, +5.0]). Within a campaign, the ranking power is close to chance (0.53). Inviting
+only the top 20\% of each campaign's list by predicted probability would have yielded 37 acceptances per 100
+invitations [28--46], against 31 for random selection: a plausible gain, but its interval includes no gain at all.
+The conclusions hold with a 14-day window (AUC 0.60--0.60). SHAP values (Fig.~\ref{fig:shap}) agree with the regression:
+client, seniority, function and contacts in same company (log) carry most of the model's signal.
+
+\textbf{Why the gap between association and prediction?} The segment effects are real but modest compared with
+individual variability (an odds ratio of 0.5 moves a 30\% probability to about 18\%), and the mix of companies and roles
+changes from one month to the next as lists are worked through. A model can learn \emph{that} executives accept less
+without being able to tell \emph{which} executive will accept. This is the honest finding of the project, and the
+reason for the next two sections.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.92\linewidth]{model_calibration_gain.pdf}
+\caption{Left: calibration on the held-out period. Right: gain curve (share of acceptances captured when inviting the
+top-ranked share of prospects), with 95\% bootstrap bands.}
+\label{fig:cal}\end{figure}
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.62\linewidth]{model_shap_importance.pdf}
+\caption{Mean absolute SHAP values of the gradient-boosting model on the held-out period.}
+\label{fig:shap}\end{figure}
+
+\section{A digital twin of the funnel}
+Because the important question is not ``who will accept?'' but ``what will next month look like, and which lever should we
+pull?'', I built a Monte Carlo simulator of the whole funnel:
+\[
+\text{invitations}\xrightarrow{\;p\cdot\text{lift}(s)\;}\text{connections}\xrightarrow{\;m\;}\text{conversations}
+\xrightarrow{\;q\;}\text{replies}.
+\]
+Each simulated month first draws the \emph{parameters} from their uncertainty, then the \emph{outcomes}:
+\begin{itemize}
+\item acceptance $p$: a mix of executive and non-executive acceptance rates, each drawn from its Beta posterior
+(uniform prior);
+\item targeting lift$(s)$ for inviting only the top share $s$ of each list: drawn from the bootstrap replicates of the
+forward-tested within-campaign lift (so the twin inherits the model's real, weak, performance);
+\item company over-dispersion: invitations are sent in batches of 10 per company and each batch has its own rate drawn
+from a Beta distribution with intra-class correlation $\rho$ = 0.046 (beta-binomial, method of moments);
+\item messaging $m$ = 92\% of connections (Beta posterior; recent connections excluded) and reply rate per message
+$q$, Beta posterior on 9 replies out of 305 messages followed for at least 21 days (3.0\%, exact 95\% CI
+[1.4--5.5\%]);
+\item acceptance delays: the empirical delay distribution.
+\end{itemize}
+
+\textbf{Back-test.} The twin was calibrated only on requests sent before 19 October and asked to forecast weekly
+acceptances for the six following weeks, given the actual sending volumes but not the outcomes (Fig.~\ref{fig:twin}, left).
+5 of 6 weeks fall inside its 90\% band, and the six-week total was 329 against a forecast of 332
+(90\% interval 292--372).
+
+\textbf{What moves the needle?} At the status quo (150 invitations per week, observed mix and messaging), the twin expects
+5.9 replies per month, with a wide 90\% range because replies are rare. Going from 100 to 200 invitations a week moves
+the expectation from 3.9 to 7.8; messaging every connection (instead of 92\%) to 6.3; inviting only the top
+20\% of each list to 7.0, but that requires a candidate pool five times larger and its benefit is the least certain.
+The practical conclusion is to protect volume and conversation quality first, and to treat targeting as a hypothesis to be
+tested.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=\linewidth]{twin_backtest_scenarios.pdf}
+\caption{Left: forward back-test of the twin. Middle: replies per month under volume and targeting scenarios (mean and
+5--95\% range). Right: one-at-a-time sensitivity around the status quo. An interactive version is in
+\texttt{docs/funnel\_twin.html}.}
+\label{fig:twin}\end{figure}
+
+\section{The next experiment}
+Observational data suggest; only a randomized experiment can establish that targeting causes higher acceptance. I propose
+to randomize, within each campaign and company, whether a prospect is chosen by the model (top half) or at random, with
+acceptance within 21 days as the primary metric. With a baseline of 30\%, detecting +5 points with 80\% power at
+$\alpha$ = 0.05 needs 1,375 invitations per arm, about 16 weeks at the current volume (Fig.~\ref{fig:power}).
+Randomizing whole companies instead would multiply this by a design effect of 1.63 (company ICC 0.070).
+Replies cannot be the primary metric: detecting even a doubling of the 3.0\% reply rate would require 742
+messages per arm.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=.62\linewidth]{abtest_power.pdf}
+\caption{Statistical power as a function of the number of invitations per arm.}
+\label{fig:power}\end{figure}
+
+\section{Limitations and next steps}
+\begin{itemize}
+\item \textbf{Two campaigns, four months.} The client effect is estimated from two clients only; it cannot be generalized
+to a new client. The twin should be re-calibrated for each new campaign.
+\item \textbf{Day-precision dates} prevent any analysis of the hour of acceptance.
+\item \textbf{Title-based features are coarse.} A rule-based classifier was chosen over a language model for transparency
+and privacy; richer profile signals (activity, mutual connections) were not available.
+\item \textbf{Message content was not analysed}: message texts were deliberately not exported. With the clients' consent, a
+privacy-preserving analysis of message features is the natural next step.
+\item \textbf{Associations are not causes.} Only the experiment above can turn them into decisions.
+\end{itemize}
+
+\paragraph{Reproducibility.} \texttt{python run\_all.py} regenerates every number, figure and document from the raw export;
+\texttt{pytest} checks the title classifier, the statistical helpers and the absence of personal data in the published file.
+
+\small
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}
+\bibitem{wilson} E.~B.~Wilson. Probable inference, the law of succession, and statistical inference. \emph{JASA}, 1927.
+\bibitem{cp} C.~J.~Clopper, E.~S.~Pearson. The use of confidence or fiducial limits illustrated in the case of the binomial. \emph{Biometrika}, 1934.
+\bibitem{km} E.~L.~Kaplan, P.~Meier. Nonparametric estimation from incomplete observations. \emph{JASA}, 1958.
+\bibitem{cox} D.~R.~Cox. Regression models and life-tables. \emph{JRSS B}, 1972.
+\bibitem{gt} P.~M.~Grambsch, T.~M.~Therneau. Proportional hazards tests and diagnostics based on weighted residuals. \emph{Biometrika}, 1994.
+\bibitem{cure} V.~T.~Farewell. The use of mixture models for the analysis of survival data with long-term survivors. \emph{Biometrics}, 1982.
+\bibitem{shap} S.~M.~Lundberg, S.-I.~Lee. A unified approach to interpreting model predictions. \emph{NeurIPS}, 2017.
+\bibitem{kanon} L.~Sweeney. k-anonymity: a model for protecting privacy. \emph{Int.\ J.\ Uncertainty, Fuzziness and Knowledge-Based Systems}, 2002.
+\bibitem{kohavi} R.~Kohavi, D.~Tang, Y.~Xu. \emph{Trustworthy Online Controlled Experiments}. Cambridge University Press, 2020.
+\end{thebibliography}
+\end{document}
