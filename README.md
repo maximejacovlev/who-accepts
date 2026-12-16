@@ -58,10 +58,6 @@ pytest -q tests        # classifier, statistics helpers, no-PII checks on the pu
 - **Consent:** both client companies gave written consent to publish the derived dataset and the aggregated results.
   Client names are replaced by `client_A` / `client_C`.
 
-## How this was built
-I defined the question, the assumptions and the modelling choices, and checked every result; much of the code was written
-with an AI coding assistant (Claude Code).
-
 ## Limitations
 Two campaigns over four months; day-precision dates; coarse title features; no message-content analysis (by design);
 associations are not causal effects. See the report, section 8.
